@@ -1,0 +1,207 @@
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: payment-service
+  namespace: production
+
+  # Labels help identify, filter and manage resources.
+  labels:
+    app: payment-service
+    environment: production
+    team: payments
+    version: v1
+
+  annotations:
+    # Identifies the team responsible for this application.
+    owner: "payments-platform"
+
+spec:
+  # Initial replica count. HPA can subsequently manage this value.
+  replicas: 3
+
+  # Retain previous ReplicaSets for rollback and troubleshooting.
+  revisionHistoryLimit: 10
+
+  # Deployment must make progress within this time.
+  progressDeadlineSeconds: 600
+
+  # A Pod must remain ready for this duration before
+  # Kubernetes considers it available.
+  minReadySeconds: 10
+
+  selector:
+    matchLabels:
+      app: payment-service
+
+  # RollingUpdate avoids taking the entire application offline.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Maximum additional Pods allowed during an update.
+      maxSurge: 1
+
+      # Maximum unavailable Pods during an update.
+      maxUnavailable: 0
+
+  template:
+    metadata:
+      labels:
+        app: payment-service
+        environment: production
+        version: v1
+
+      annotations:
+        # Prometheus scraping annotations, if the monitoring
+        # platform uses annotation-based discovery.
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/actuator/prometheus"
+        prometheus.io/port: "8080"
+
+    spec:
+
+      # Give the application time to complete ongoing requests
+      # before Kubernetes terminates the container.
+      terminationGracePeriodSeconds: 60
+
+      # Use a dedicated service account instead of the default.
+      serviceAccountName: payment-service-sa
+
+      # Do not automatically mount the Kubernetes API token
+      # unless the application needs Kubernetes API access.
+      automountServiceAccountToken: false
+
+      # Schedule only on Linux worker nodes.
+      nodeSelector:
+        kubernetes.io/os: linux
+
+      # Spread replicas across availability zones.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: payment-service
+
+        # Also distribute Pods across different worker nodes.
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: payment-service
+
+      # Avoid scheduling multiple replicas on the same node
+      # when other eligible nodes are available.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: payment-service
+
+      # Container-level security and application configuration.
+      containers:
+        - name: payment-service
+
+          # Use an immutable image digest in actual production.
+          image: 123456789012.dkr.ecr.ap-south-1.amazonaws.com/payment-service@sha256:REPLACE_WITH_REAL_DIGEST
+
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+
+          # Load non-sensitive configuration.
+          envFrom:
+            - configMapRef:
+                name: payment-service-config
+
+          # Explicitly define important runtime variables.
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=75.0"
+
+            - name: APP_ENV
+              value: "production"
+
+          # Startup probe gives slow-starting applications time
+          # to initialize before liveness checks begin.
+          startupProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 30
+
+          # Readiness determines whether the Pod receives traffic.
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+            successThreshold: 1
+
+          # Liveness detects an application that is stuck
+          # and needs to be restarted.
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          # Resource requests are used by the scheduler.
+          # Limits prevent unbounded resource consumption.
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "512Mi"
+            limits:
+              cpu: "2"
+              memory: "1Gi"
+
+          # Container-level security hardening.
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+
+          # Temporary writable locations for applications
+          # that need a writable /tmp directory.
+          volumeMounts:
+            - name: tmp-volume
+              mountPath: /tmp
+
+          # Gracefully stop the application before termination.
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - "sleep 10"
+
+      # Ephemeral writable volume; it does not persist after Pod deletion.
+      volumes:
+        - name: tmp-volume
+          emptyDir:
+            sizeLimit: 256Mi
