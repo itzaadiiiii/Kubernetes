@@ -1,4 +1,7 @@
 # Production-grade Kubernetes Deployment file in realtime
+#
+# In a real enterprise environment, a Kubernetes Deployment is not just a YAML file containing replicas, an image, and ports. It defines how an application is deployed, updated, monitored, secured, scheduled, and recovered when something goes wrong.
+
 apiVersion: apps/v1
 kind: Deployment
 
